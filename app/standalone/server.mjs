@@ -2302,7 +2302,7 @@ const serverHandler = async (request, response) => {
     }
     if (route === 'GET /api/weblogin/status') {
       sendJson(response, 200, {
-        loggedIn: Boolean(webSession?.cookie),
+        loggedIn: Boolean(webSession?.cookie || carSessionId),
         clientSession: await ttnetResolveProbe(),
         savedAt: webSession?.savedAt || 0,
         soda: isAndroid ? probeAndroidSoda() : undefined,
