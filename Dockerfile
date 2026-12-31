@@ -12,7 +12,8 @@ COPY package.json ./
 COPY desktop/package.json desktop/package.json
 COPY app ./app
 
-RUN npm install --prefix app/bridge --omit=dev \
+RUN npm install --omit=dev \
+  && npm install --prefix app/bridge --omit=dev \
   && apt-get purge -y python3 make g++ \
   && apt-get autoremove -y --purge \
   && rm -rf /var/lib/apt/lists/* /root/.npm

@@ -38,6 +38,9 @@ const { DownloadEventBus } = require('../bridge/lib/events.js');
 const { createLogger } = require('../bridge/lib/logger.js');
 const { createRuntimeResolver } = require('../bridge/lib/runtime.js');
 const { decodeSpadeA, decryptMp4 } = require('../bridge/lib/cenc.js');
+const { CarAuth } = require('./car/carAuth.cjs');
+const carAuth = new CarAuth({ timeoutMs: 15000 });
+let carSessionId = '';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(root, 'public');
@@ -1146,7 +1149,8 @@ function passportDevice() {
 function passportHttp(method, target, { cookies, body } = {}) {
   return new Promise(resolve => {
     const headers = {
-      ...PASSPORT_HEADERS,
+      'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36',
+      'accept': 'application/json, text/javascript',
       cookie: cookieHeader(cookies || {}),
       'x-tt-passport-csrf-token': cookies?.passport_csrf_token || '',
     };
@@ -1174,12 +1178,12 @@ function passportHttp(method, target, { cookies, body } = {}) {
 function qrPollSpec(token) {
   const pending = qrPending.get(token);
   if (!pending) return null;
-  const search = passportQuery({
-    device_id: pending.device_id, install_id: pending.install_id,
-    did: pending.did, iid: pending.iid,
-  });
+  const search = new URLSearchParams({
+    passport_jssdk_version: '2.4.13', passport_jssdk_type: 'normal',
+    is_from_ttaccountsdk: '1', aid: '386088', iid: '27960026095955',
+  }).toString();
   const body = new URLSearchParams({
-    need_logo: 'false', need_short_url: 'false', is_frontier: 'false',
+    need_logo: 'false', need_short_url: 'false', is_frontier: 'true',
     token, is_new_login: '1', next: 'https://api.qishui.com',
   }).toString();
   return {
@@ -1253,58 +1257,24 @@ async function applyQrPollPayload(token, result) {
 }
 
 async function createQrLogin() {
-  const device = passportDevice();
-  const search = passportQuery({
-    ...device, next: 'https://api.qishui.com',
-    need_logo: 'false', need_short_url: 'false', is_frontier: 'false',
-  });
-  const result = await passportHttp('GET', `${API_BASE}/passport/web/get_qrcode/?${search}`, { cookies: {} });
-  const data = result.json?.data || {};
-  if (!data.token) throw new Error(result.json?.message || `get_qrcode failed (${result.status})`);
-  qrPending.set(data.token, {
-    cookies: result.cookies, ...device,
-    lastCheck: 0, cooldownUntil: 0,
-    lastResult: { status: 'waiting', message: '等待扫码' },
-    createdAt: Date.now(),
-  });
-  setTimeout(() => {
-    qrPending.delete(data.token);
-    persistQrState();
-  }, QR_PENDING_TTL_MS);
-  persistQrState();
-  const scanUrl = scanLoginUrl({
-    token: data.token,
-    passportUrl: data.qrcode_index_url || data.web_url || '',
-    os: isMac ? 'Mac' : 'Windows',
-    computerName: scanLoginComputerName(os.hostname()),
-  });
-  return {
-    token: data.token,
-    qrcode: qrSvgDataUrl(scanUrl),
-    url: scanUrl,
-    hint: qrScanHint(data),
-  };
+  const data = await carAuth.create();
+  return { token: data.token, qrcode: data.qrcode, hint: '请用抖音 App 扫这个码，并在手机上确认' };
 }
 
-async function pollQrLogin(token, { peek = false } = {}) {
-  const pending = qrPending.get(token);
-  if (!pending) return { status: 'expired', message: '二维码已过期,请重新生成' };
-  const now = Date.now();
-  if (peek) return pending.lastResult || { status: 'waiting', message: '等待扫码' };
-  if (pending.preferSigner && pending.signedAt && now - pending.signedAt < 15000) {
-    return pending.lastResult || { status: 'waiting', message: '等待扫码' };
+async function pollQrLogin(token) {
+  try {
+    const data = await carAuth.status({ token });
+    if (data.status === 'confirmed' && data.auth?.sessionid) {
+      carSessionId = data.auth.sessionid;
+      return { status: 'success', message: '登录成功' };
+    }
+    if (data.status === 'scanned') return { status: 'scanned', message: '已扫码,请在抖音上确认' };
+    if (data.status === 'expired' || data.status === 'refused') return { status: 'expired', message: '二维码已过期,请重新生成' };
+    return { status: 'waiting', message: '等待扫码' };
+  } catch (error) {
+    console.error('[carlogin]', error.message, JSON.stringify(error.details || {}));
+    return { status: 'expired', message: error.message || '二维码已过期,请重新生成' };
   }
-  if (qrPollShouldWait(now, pending.lastCheck, pending.cooldownUntil)) {
-    return pending.lastResult || { status: 'waiting', message: '等待扫码' };
-  }
-  pending.lastCheck = now;
-  persistQrState();
-  const spec = qrPollSpec(token);
-  let result = await passportHttp('POST', spec.postUrl, { cookies: pending.cookies, body: spec.body });
-  if (shouldFallbackToGet(result)) {
-    result = await passportHttp('GET', spec.getUrl, { cookies: pending.cookies });
-  }
-  return applyQrPollPayload(token, result);
 }
 
 // Resolve an online play URL for a track via the web track_v2 endpoint.
@@ -2344,6 +2314,47 @@ const serverHandler = async (request, response) => {
       try { fs.unlinkSync(WEB_SESSION_FILE); } catch (_) {}
       onlineCache.clear();
       sendJson(response, 200, { ok: true });
+      return;
+    }
+    if (route === 'GET /api/car/probe') {
+      const trackId = url.searchParams.get('track_id') || '';
+      const paths = ['/track/', '/track/detail/', '/track/play/', '/play/', '/song/', '/media/track/'];
+      const out = [];
+      try {
+        const { session } = carAuth.session({ sessionid: carSessionId });
+        for (const path of paths) {
+          try {
+            const body = await carAuth.platform('probe', 'https://open.douyin.com/api/luna/v1/platform' + path, {
+              session, body: { track_id: trackId, media_id: trackId, id: trackId, common_params: { user_id: session.userId } },
+            });
+            out.push({ path, ok: true, keys: Object.keys(body?.data || body || {}), text: JSON.stringify(body).slice(0, 400) });
+          } catch (error) { out.push({ path, ok: false, error: error.message, details: error.details || {} }); }
+        }
+      } catch (error) { out.push({ error: error.message }); }
+      sendJson(response, 200, { ok: true, out });
+      return;
+    }
+    if (route === 'GET /api/car/search-raw') {
+      const q = url.searchParams.get('q') || 'Price Tag';
+      try {
+        const { session } = carAuth.session({ sessionid: carSessionId });
+        const { carPlatformParams } = require('./car/carPlatform.cjs');
+        const pp = carPlatformParams();
+        const resp = await fetch('https://open.douyin.com/api/luna/v1/platform/search/?' + new URLSearchParams(pp.query), {
+          method: 'POST', headers: { ...pp.headers, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ common_params: { user_id: session.userId }, q, search_type: 'track', cursor: '0', search_method: 'input', search_id: crypto.randomUUID(), from_search_id: '', search_scene: 'main', scene_name: 'search' }),
+        });
+        const body = await resp.json();
+        const text = JSON.stringify(body);
+        let fullInfo = null;
+        outer: for (const g of body.data?.result_groups || []) for (const item of g.data || []) {
+          const tr = item.entity?.track; if (!tr) continue;
+          fullInfo = { name: tr.base_info?.name, fullKeys: Object.keys(tr.player_info?.full || {}), hasFullModel: Boolean(tr.player_info?.full?.video_model_info), previewKeys: Object.keys(tr.player_info?.preview || {}) };
+          break outer;
+        }
+        const hits = ['err_no:' + body.err_no, 'player', 'play_info', 'spade', 'audio_info', 'main_url', 'bitrate', 'full'].map(k => k + ':' + (text.includes(k) ? '有' : '无')).join(' ');
+        sendJson(response, 200, { ok: true, hits, len: text.length, fullInfo });
+      } catch (error) { sendJson(response, 200, { ok: false, error: error.message, details: error.details || {} }); }
       return;
     }
     if (route === 'GET /api/weblogin/qr') {
