@@ -3,5 +3,9 @@
   "private": true,
   "scripts": {
     "standalone": "node --max-semi-space-size=8 --max-old-space-size=256 --optimize-for-size app/standalone/server.mjs"
+  },
+  "dependencies": {
+    "@peculiar/x509": "1.13.0",
+    "reflect-metadata": "0.2.2"
   }
 }
