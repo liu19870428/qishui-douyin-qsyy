@@ -2318,16 +2318,16 @@ const serverHandler = async (request, response) => {
     }
     if (route === 'GET /api/car/probe') {
       const trackId = url.searchParams.get('track_id') || '';
-      const paths = ['/track/', '/track/detail/', '/track/play/', '/play/', '/song/', '/media/track/'];
+      const paths = ['/media/collect/', '/me/recent-played-media/', '/me/collection/mixed/'];
       const out = [];
       try {
         const { session } = carAuth.session({ sessionid: carSessionId });
         for (const path of paths) {
           try {
             const body = await carAuth.platform('probe', 'https://open.douyin.com/api/luna/v1/platform' + path, {
-              session, body: { track_id: trackId, media_id: trackId, id: trackId, common_params: { user_id: session.userId } },
+              session, body: { common_params: { user_id: session.userId }, cursor: '0', count: 20, media_id: trackId, track_id: trackId, media_type: 'track' },
             });
-            out.push({ path, ok: true, keys: Object.keys(body?.data || body || {}), text: JSON.stringify(body).slice(0, 400) });
+            const t = JSON.stringify(body); out.push({ path, ok: true, err: body.err_no, len: t.length, fullModel: t.includes('video_model_info'), text: t.slice(0, 300) });
           } catch (error) { out.push({ path, ok: false, error: error.message, details: error.details || {} }); }
         }
       } catch (error) { out.push({ error: error.message }); }
