@@ -1265,7 +1265,7 @@ async function pollQrLogin(token) {
   try {
     const data = await carAuth.status({ token });
     if (data.status === 'confirmed' && data.auth?.sessionid) {
-      carSessionId = data.auth.sessionid;
+      carSessionId = data.auth.sessionid; saveWebSession({ sessionid: carSessionId });
       return { status: 'success', message: '登录成功' };
     }
     if (data.status === 'scanned') return { status: 'scanned', message: '已扫码,请在抖音上确认' };
